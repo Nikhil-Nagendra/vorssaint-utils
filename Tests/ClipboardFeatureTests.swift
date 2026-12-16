@@ -469,6 +469,7 @@ enum ClipboardFeatureTests {
         ClipboardSensitiveTextPreferenceTests.run(suite)
         cardClicks(suite)
         ClipboardPlainPasteTests.run(suite)
+        ClipboardDirectPasteTests.run(suite)
         ClipboardPreviewContract.run(suite)
         ClipboardCaptureRestoreTests.run(suite)
         let source = SourceHost()

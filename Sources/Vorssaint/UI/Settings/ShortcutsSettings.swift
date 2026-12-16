@@ -225,9 +225,21 @@ struct ShortcutsSettings: View {
         }
     }
 
+    @ViewBuilder
     private func roleRow(_ role: GlobalShortcutRole,
                          showsFeatureContext: Bool = true,
                          reservesClearButtonSpace: Bool = false) -> some View {
+        if role == .clipboardDirectPaste {
+            ClipboardDirectPasteShortcutsRow(text: text)
+        } else {
+            recorderRow(role, showsFeatureContext: showsFeatureContext,
+                        reservesClearButtonSpace: reservesClearButtonSpace)
+        }
+    }
+
+    private func recorderRow(_ role: GlobalShortcutRole,
+                             showsFeatureContext: Bool,
+                             reservesClearButtonSpace: Bool) -> some View {
         let title = role.title(l10n.s)
         let featureTitle = role.feature.hubTitle(l10n.s, hub: hub)
         let active = shortcutIsActive(role)
@@ -347,6 +359,38 @@ private struct RadialMenuShortcutsRow: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
                 Button(FeatureStrings.radialMenu(l10n.language).manageButton) {
+                    SettingsRouter.shared.request(role.feature.settingsDestination,
+                                                  sidebarFeature: role.feature)
+                }
+            }
+        }
+    }
+}
+
+/// Direct paste answers to nine digits behind one chosen set of modifiers, so
+/// a recorder for the stored first combination would offer choices the
+/// feature does not take. The row shows the range and leaves the change to
+/// the Clipboard page.
+private struct ClipboardDirectPasteShortcutsRow: View {
+    @ObservedObject private var l10n = L10n.shared
+    let text: ShortcutSettingsStrings
+
+    var body: some View {
+        let role = GlobalShortcutRole.clipboardDirectPaste
+        let shortcuts = ClipboardDirectPaste.shortcuts(modifiers: ClipboardDirectPaste.modifiers(
+            storedValue: UserDefaults.standard.string(forKey: role.storageKey)))
+        let active = role.isActive()
+        HStack(alignment: .top, spacing: 8) {
+            ShortcutRowLabel(title: role.title(l10n.s),
+                             symbolName: role.feature.symbolName,
+                             contextLabel: nil,
+                             statusText: active ? text.active : text.inactive,
+                             statusIsActive: active)
+            Spacer()
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(shortcuts.first?.displayString ?? "")–\(shortcuts.last?.displayString ?? "")")
+                    .foregroundStyle(.secondary)
+                Button(ClipboardDirectPasteStrings.localized(l10n.language).change) {
                     SettingsRouter.shared.request(role.feature.settingsDestination,
                                                   sidebarFeature: role.feature)
                 }

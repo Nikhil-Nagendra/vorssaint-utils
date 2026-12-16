@@ -742,6 +742,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
     case switcherWindow
     case switcherAllWindows
     case clipboard
+    case clipboardDirectPaste
     case soundOutputSwitcher
     case pastePlain
     case finderRename
@@ -783,6 +784,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .switcherWindow: return DefaultsKey.switcherWindowShortcut
         case .switcherAllWindows: return DefaultsKey.switcherAllWindowsShortcut
         case .clipboard: return DefaultsKey.clipboardHistoryShortcut
+        case .clipboardDirectPaste: return DefaultsKey.clipboardDirectPasteShortcut
         case .soundOutputSwitcher: return DefaultsKey.soundOutputSwitcherShortcut
         case .pastePlain: return DefaultsKey.pastePlainShortcut
         case .finderRename: return DefaultsKey.finderRenameShortcut
@@ -824,6 +826,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .switcherWindow: return .switcherWindowDefault
         case .switcherAllWindows: return .switcherAllWindowsDefault
         case .clipboard: return .clipboardDefault
+        case .clipboardDirectPaste: return ClipboardDirectPaste.defaultShortcut
         case .soundOutputSwitcher: return .soundOutputSwitcherDefault
         case .pastePlain: return .pastePlainDefault
         case .finderRename: return .finderRenameDefault
@@ -902,6 +905,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .switcherWindow: return strings.switcherShortcutHintWindows
         case .switcherAllWindows: return FeatureStrings.switcherShortcuts(L10n.shared.language).allWindows
         case .clipboard: return FeatureStrings.clipboard(L10n.shared.language).title
+        case .clipboardDirectPaste: return ClipboardDirectPasteStrings.localized(L10n.shared.language).title
         case .soundOutputSwitcher: return strings.soundOutputSwitcherTitle
         case .pastePlain: return strings.pastePlainName
         case .finderRename: return FeatureStrings.finderRename(L10n.shared.language).hubTitle
@@ -963,6 +967,11 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
             // The radial menu's role key only seeds the first wheel. Every
             // wheel registers its own combination, so those are the ones taken.
             if candidate == .radialMenu { return radialMenuShortcuts().contains(shortcut) }
+            // Direct paste stores slot 1 and answers to all nine digits.
+            if candidate == .clipboardDirectPaste {
+                let modifiers = ClipboardDirectPaste.modifiers(storedValue: storedValue(candidate.storageKey))
+                return ClipboardDirectPaste.registeredShortcuts(modifiers: modifiers).contains(shortcut)
+            }
             return candidate.assignedShortcut(storedValue: storedValue) == shortcut
         }
     }
@@ -980,6 +989,8 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
             return [DefaultsKey.switcherEnabled, DefaultsKey.switcherAllWindowsShortcutEnabled]
         case .clipboard: return [DefaultsKey.clipboardHistoryEnabled,
                                  DefaultsKey.clipboardHistoryShortcutEnabled]
+        case .clipboardDirectPaste: return [DefaultsKey.clipboardHistoryEnabled,
+                                            DefaultsKey.clipboardDirectPasteEnabled]
         case .soundOutputSwitcher: return [DefaultsKey.soundOutputSwitcherEnabled]
         case .pastePlain: return [DefaultsKey.pastePlainEnabled]
         case .finderRename: return [DefaultsKey.finderRenameEnabled]
@@ -1021,7 +1032,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
         case .keepAwake: return .keepAwake
         case .shelf: return .shelf
         case .switcher, .switcherWindow, .switcherAllWindows: return .switcher
-        case .clipboard: return .clipboardHistory
+        case .clipboard, .clipboardDirectPaste: return .clipboardHistory
         case .soundOutputSwitcher: return .soundOutputSwitcher
         case .pastePlain: return .pastePlain
         case .finderRename: return .finderRename
@@ -1065,7 +1076,7 @@ enum GlobalShortcutRole: CaseIterable, Identifiable {
     /// promise refuses the combination instead of making it.
     var supportsTakeOver: Bool {
         switch self {
-        case .switcher, .switcherWindow, .switcherAllWindows, .radialMenu: return false
+        case .switcher, .switcherWindow, .switcherAllWindows, .radialMenu, .clipboardDirectPaste: return false
         default: return true
         }
     }

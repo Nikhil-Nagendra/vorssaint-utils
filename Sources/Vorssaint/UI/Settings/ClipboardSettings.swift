@@ -17,6 +17,9 @@ struct ClipboardSettings: View {
     @AppStorage(DefaultsKey.clipboardHistoryFilterSensitiveText) private var skipSensitive = false
     @AppStorage(DefaultsKey.clipboardHistoryIncludeImagesFiles) private var includeImagesFiles = true
     @AppStorage(DefaultsKey.clipboardHistoryShortcutEnabled) private var shortcutEnabled = true
+    @AppStorage(DefaultsKey.clipboardDirectPasteEnabled) private var directPasteEnabled = false
+    @AppStorage(DefaultsKey.clipboardDirectPasteShortcut)
+    private var directPasteShortcut = ClipboardDirectPaste.defaultShortcut.storageValue
     @AppStorage(DefaultsKey.clipboardHistoryShowSourceAppIcons) private var showSourceAppIcons = false
     @AppStorage(DefaultsKey.clipboardHistoryLayout) private var historyLayout = ClipboardHistoryLayout.list
     @AppStorage(DefaultsKey.clipboardHistoryMenuBarPreview) private var menuBarPreview = false
@@ -62,6 +65,7 @@ struct ClipboardSettings: View {
                 .settingsFormSectionAnchor(.clipboardHistory)
 
                 clipboardShortcutSection
+                clipboardDirectPasteSection
                 clipboardMenuBarPreviewSection
 
                 Section {
@@ -179,6 +183,67 @@ struct ClipboardSettings: View {
         .onChange(of: menuBarPreviewLength) { _, value in
             let sanitized = Defaults.sanitizedClipboardMenuBarPreviewLength(value)
             if sanitized != value { menuBarPreviewLength = sanitized }
+        }
+    }
+
+    private var directPasteText: ClipboardDirectPasteStrings {
+        ClipboardDirectPasteStrings.localized(l10n.language)
+    }
+
+    private var directPasteModifiers: Binding<GlobalShortcutModifiers> {
+        Binding {
+            ClipboardDirectPaste.modifiers(storedValue: directPasteShortcut)
+        } set: { modifiers in
+            directPasteShortcut = ClipboardDirectPaste.storedShortcut(for: modifiers).storageValue
+            ClipboardHistoryService.shared.syncHotkey()
+        }
+    }
+
+    /// Conflicts with this app's other shortcuts and window layout come from
+    /// the shared checks; a combination held by another app only shows up
+    /// once registering it fails.
+    private var directPasteConflicts: [String] {
+        let modifiers = ClipboardDirectPaste.modifiers(storedValue: directPasteShortcut)
+        var lines: [String] = []
+        for shortcut in ClipboardDirectPaste.shortcuts(modifiers: modifiers) {
+            if let role = GlobalShortcutRole.conflict(for: shortcut, excluding: .clipboardDirectPaste) {
+                lines.append(String(format: directPasteText.conflictFormat,
+                                    shortcut.displayString, role.title(l10n.s)))
+            } else if let title = WindowLayoutService.shared.shortcutConflictTitle(shortcut) {
+                lines.append(String(format: directPasteText.conflictFormat, shortcut.displayString, title))
+            } else if history.directPasteUnavailable.contains(shortcut) {
+                lines.append("\(shortcut.displayString): \(l10n.s.shortcutUnavailable)")
+            }
+        }
+        return lines
+    }
+
+    private var clipboardDirectPasteSection: some View {
+        Section {
+            Toggle(directPasteText.title, isOn: $directPasteEnabled)
+                .onChange(of: directPasteEnabled) { _, _ in
+                    ClipboardHistoryService.shared.syncHotkey()
+                }
+                .disabled(!enabled)
+            Picker(directPasteText.keys, selection: directPasteModifiers) {
+                ForEach(ClipboardDirectPaste.modifierChoices, id: \.rawValue) { modifiers in
+                    Text(modifiers.keyCaps.joined() + "1–9").tag(modifiers)
+                }
+            }
+            .disabled(!enabled || !directPasteEnabled)
+            if enabled, directPasteEnabled {
+                ForEach(directPasteConflicts, id: \.self) { line in
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if !permissions.accessibility {
+                    PermissionRow(kind: .accessibility)
+                }
+            }
+            Text(directPasteText.caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

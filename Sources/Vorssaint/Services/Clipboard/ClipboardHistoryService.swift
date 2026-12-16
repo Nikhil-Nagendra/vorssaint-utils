@@ -56,6 +56,8 @@ final class ClipboardHistoryService: ObservableObject {
         }
     }
     @Published private(set) var shortcutRegistrationFailed = false
+    /// Direct-paste combinations another app or feature already holds.
+    @Published private(set) var directPasteUnavailable: [GlobalShortcut] = []
     @Published private(set) var quickBatchEntryIDs: Set<UUID> = []
     @Published var quickQuery = "" {
         didSet {
@@ -115,6 +117,8 @@ final class ClipboardHistoryService: ObservableObject {
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var registeredShortcut: GlobalShortcut?
+    private var directPasteRefs: [EventHotKeyRef] = []
+    private var registeredDirectPasteModifiers: GlobalShortcutModifiers?
     private var pasteTargetApp: NSRunningApplication?
     private var plainPasteTargetPID: pid_t?
     private weak var pendingPlainPaste: ClipboardHistoryPasteRequest?
@@ -144,6 +148,7 @@ final class ClipboardHistoryService: ObservableObject {
         } else {
             stop()
             unregisterHotkey()
+            unregisterDirectPaste()
         }
     }
 
@@ -1334,9 +1339,47 @@ final class ClipboardHistoryService: ObservableObject {
     // MARK: - Shortcut
 
     func syncHotkey() {
-        let wanted = UserDefaults.standard.bool(forKey: DefaultsKey.clipboardHistoryEnabled)
+        let historyOn = AppFeature.clipboardHistory.isAvailable
+            && UserDefaults.standard.bool(forKey: DefaultsKey.clipboardHistoryEnabled)
+        let wanted = historyOn
             && UserDefaults.standard.bool(forKey: DefaultsKey.clipboardHistoryShortcutEnabled)
         wanted ? registerHotkey() : unregisterHotkey()
+        let directWanted = historyOn
+            && UserDefaults.standard.bool(forKey: DefaultsKey.clipboardDirectPasteEnabled)
+        directWanted ? registerDirectPaste() : unregisterDirectPaste()
+    }
+
+    /// 'VUCL'. Id 3 opens the window; direct-paste ids count up from
+    /// `directPasteFirstID`, top row first, then the keypad.
+    private static let hotKeySignature: OSType = 0x5655_434C
+    private static let directPasteFirstID: UInt32 = 100
+
+    private func installHotKeyHandlerIfNeeded() {
+        guard hotKeyHandler == nil else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                 eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetEventDispatcherTarget(), { _, event, userData -> OSStatus in
+            guard let userData else { return OSStatus(eventNotHandledErr) }
+            var id = EventHotKeyID()
+            if let event {
+                GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                  EventParamType(typeEventHotKeyID), nil,
+                                  MemoryLayout<EventHotKeyID>.size, nil, &id)
+            }
+            guard id.signature == ClipboardHistoryService.hotKeySignature
+            else { return OSStatus(eventNotHandledErr) }
+            let service = Unmanaged<ClipboardHistoryService>.fromOpaque(userData).takeUnretainedValue()
+            if id.id == 3 {
+                DispatchQueue.main.async { service.toggleHistoryWindow() }
+                return noErr
+            }
+            let first = ClipboardHistoryService.directPasteFirstID
+            let count = UInt32(ClipboardDirectPaste.slotCount * 2)
+            guard id.id >= first, id.id < first + count else { return OSStatus(eventNotHandledErr) }
+            let slot = Int(id.id - first) % ClipboardDirectPaste.slotCount
+            DispatchQueue.main.async { service.pasteDirectly(slot: slot) }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
     }
 
     private func registerHotkey() {
@@ -1344,25 +1387,8 @@ final class ClipboardHistoryService: ObservableObject {
                                             fallback: .clipboardDefault)
         if hotKeyRef != nil, registeredShortcut == shortcut { return }
         unregisterHotkey()
-        if hotKeyHandler == nil {
-            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
-                                     eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetEventDispatcherTarget(), { _, event, userData -> OSStatus in
-                guard let userData else { return OSStatus(eventNotHandledErr) }
-                var id = EventHotKeyID()
-                if let event {
-                    GetEventParameter(event, EventParamName(kEventParamDirectObject),
-                                      EventParamType(typeEventHotKeyID), nil,
-                                      MemoryLayout<EventHotKeyID>.size, nil, &id)
-                }
-                guard id.signature == 0x5655_434C, id.id == 3
-                else { return OSStatus(eventNotHandledErr) }
-                let service = Unmanaged<ClipboardHistoryService>.fromOpaque(userData).takeUnretainedValue()
-                DispatchQueue.main.async { service.toggleHistoryWindow() }
-                return noErr
-            }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
-        }
-        let id = EventHotKeyID(signature: 0x5655_434C, id: 3) // 'VUCL'
+        installHotKeyHandlerIfNeeded()
+        let id = EventHotKeyID(signature: Self.hotKeySignature, id: 3)
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(shortcut.carbonKeyCode,
                                          shortcut.carbonModifiers,
@@ -1386,6 +1412,105 @@ final class ClipboardHistoryService: ObservableObject {
         invalidatePlainPaste()
         pendingCommandBarPaste?.cancel()
         unregisterHotkey()
+        unregisterDirectPaste()
+    }
+
+    // MARK: - Direct paste (#4797)
+
+    /// Every combination is registered on its own, so one taken by another
+    /// app leaves the other numbers working; the settings row lists the
+    /// ones that could not be had.
+    private func registerDirectPaste() {
+        let modifiers = ClipboardDirectPaste.modifiers(
+            storedValue: UserDefaults.standard.string(forKey: DefaultsKey.clipboardDirectPasteShortcut))
+        if !directPasteRefs.isEmpty || !directPasteUnavailable.isEmpty,
+           registeredDirectPasteModifiers == modifiers { return }
+        unregisterDirectPaste()
+        installHotKeyHandlerIfNeeded()
+        var unavailable: [GlobalShortcut] = []
+        for (index, shortcut) in ClipboardDirectPaste.registeredShortcuts(modifiers: modifiers).enumerated() {
+            let id = EventHotKeyID(signature: Self.hotKeySignature,
+                                   id: Self.directPasteFirstID + UInt32(index))
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(shortcut.carbonKeyCode, shortcut.carbonModifiers,
+                                             id, GetEventDispatcherTarget(), 0, &ref)
+            if status == noErr, let ref {
+                directPasteRefs.append(ref)
+            } else if index < ClipboardDirectPaste.slotCount {
+                unavailable.append(shortcut)
+            }
+        }
+        registeredDirectPasteModifiers = modifiers
+        directPasteUnavailable = unavailable
+    }
+
+    private func unregisterDirectPaste() {
+        directPasteRefs.forEach { UnregisterEventHotKey($0) }
+        directPasteRefs = []
+        registeredDirectPasteModifiers = nil
+        if !directPasteUnavailable.isEmpty { directPasteUnavailable = [] }
+    }
+
+    /// The window's ⌘1 to ⌘9 without the window: the item is written, and
+    /// once the clipboard holds it, ⌘V goes to the app that was in front
+    /// when the key was pressed, if it is still in front. Anything that
+    /// stops the paste leaves the item copied, as a pick from the window does.
+    func pasteDirectly(slot: Int) {
+        guard isRunning, AppFeature.clipboardHistory.isAvailable,
+              UserDefaults.standard.bool(forKey: DefaultsKey.clipboardHistoryEnabled),
+              UserDefaults.standard.bool(forKey: DefaultsKey.clipboardDirectPasteEnabled)
+        else { return }
+        guard let entry = ClipboardDirectPaste.entry(atSlot: slot, in: entries) else {
+            NSSound.beep()
+            return
+        }
+        // With the window open, its own pick path already knows the target.
+        if panel?.isVisible == true, !shelfIsSlidingOut {
+            copyQuickEntry(entry)
+            return
+        }
+        guard plainPasteSessionIsActive, !anotherWindowHasKeys else {
+            NSSound.beep()
+            return
+        }
+        let app = NSWorkspace.shared.frontmostApplication
+        let pastes = app.map {
+            ClipboardDirectPaste.acceptsPaste(frontmostBundleID: $0.bundleIdentifier,
+                                              ownBundleID: Bundle.main.bundleIdentifier,
+                                              isRegularApp: $0.activationPolicy == .regular,
+                                              isTerminated: $0.isTerminated)
+        } ?? false
+        copyRecordingChangeCount([entry]) { [weak self] changeCount in
+            guard let self else { return }
+            guard let changeCount else {
+                NSSound.beep()
+                return
+            }
+            guard pastes, let app else { return }
+            guard AXIsProcessTrusted() else {
+                if self.promptedForAccessibility {
+                    NSSound.beep()
+                } else {
+                    self.promptedForAccessibility = true
+                    Permissions.shared.requestAccessibility()
+                }
+                return
+            }
+            let pid = app.processIdentifier
+            let stillLands = { [weak self] () -> Bool in
+                guard let self, !app.isTerminated, self.panel?.isVisible != true,
+                      !self.anotherWindowHasKeys, self.plainPasteSessionIsActive
+                else { return false }
+                return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard stillLands() else { return }
+                self.readPasteboardChangeCount { count in
+                    guard count == changeCount, stillLands() else { return }
+                    Self.postPasteShortcut(to: pid)
+                }
+            }
+        }
     }
 
     private func unregisterHotkey() {
