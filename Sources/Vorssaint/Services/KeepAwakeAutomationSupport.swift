@@ -7,6 +7,7 @@ enum KeepAwakeAutomationCondition: String, CaseIterable, Hashable {
     case externalDisplay
     case power
     case runningApps
+    case schedule
 }
 
 enum KeepAwakeAutomationAction: Equatable {
@@ -85,7 +86,9 @@ enum KeepAwakeAutomationSupport {
                                    powerEnabled: Bool,
                                    connectedToPower: Bool,
                                    runningAppsEnabled: Bool,
-                                   selectedAppsRunning: Bool) -> Set<KeepAwakeAutomationCondition> {
+                                   selectedAppsRunning: Bool,
+                                   scheduleEnabled: Bool = false,
+                                   withinSchedule: Bool = false) -> Set<KeepAwakeAutomationCondition> {
         var matches = Set<KeepAwakeAutomationCondition>()
         if externalDisplayEnabled, externalDisplayConnected {
             matches.insert(.externalDisplay)
@@ -95,6 +98,9 @@ enum KeepAwakeAutomationSupport {
         }
         if runningAppsEnabled, selectedAppsRunning {
             matches.insert(.runningApps)
+        }
+        if scheduleEnabled, withinSchedule {
+            matches.insert(.schedule)
         }
         return matches
     }
@@ -111,11 +117,16 @@ enum KeepAwakeAutomationSupport {
     static func enabledConditions(externalDisplayEnabled: Bool,
                                   powerEnabled: Bool,
                                   runningAppsEnabled: Bool,
-                                  hasSelectedApps: Bool = true) -> Set<KeepAwakeAutomationCondition> {
+                                  hasSelectedApps: Bool = true,
+                                  scheduleEnabled: Bool = false,
+                                  scheduleConfigured: Bool = true) -> Set<KeepAwakeAutomationCondition> {
         var enabled = Set<KeepAwakeAutomationCondition>()
         if externalDisplayEnabled { enabled.insert(.externalDisplay) }
         if powerEnabled { enabled.insert(.power) }
         if runningAppsEnabled, hasSelectedApps { enabled.insert(.runningApps) }
+        // Like an empty app list, a schedule with no day or no length is not
+        // counted, so All never waits on a condition that cannot hold.
+        if scheduleEnabled, scheduleConfigured { enabled.insert(.schedule) }
         return enabled
     }
 

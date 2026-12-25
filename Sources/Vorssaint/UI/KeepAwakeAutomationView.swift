@@ -11,6 +11,10 @@ struct KeepAwakeAutomationEditor: View {
     @AppStorage(DefaultsKey.keepAwakePowerDisconnectDelay) private var powerDisconnectDelay = 0
     @AppStorage(DefaultsKey.keepAwakeRunningApps) private var runningApps = false
     @AppStorage(DefaultsKey.keepAwakeAutomationRequireAll) private var requireAll = false
+    @AppStorage(DefaultsKey.keepAwakeSchedule) private var schedule = false
+    @AppStorage(DefaultsKey.keepAwakeScheduleWeekdays) private var scheduleWeekdayMask = KeepAwakeSchedule.defaultWeekdayMask
+    @AppStorage(DefaultsKey.keepAwakeScheduleStartMinute) private var scheduleStart = KeepAwakeSchedule.defaultStartMinute
+    @AppStorage(DefaultsKey.keepAwakeScheduleEndMinute) private var scheduleEnd = KeepAwakeSchedule.defaultEndMinute
 
     var compact = false
 
@@ -39,6 +43,14 @@ struct KeepAwakeAutomationEditor: View {
                     selected: runningApps
                 ) {
                     runningApps.toggle()
+                    awake.automationPreferencesDidChange()
+                }
+                conditionTile(
+                    title: scheduleStrings.toggle,
+                    icon: "calendar.badge.clock",
+                    selected: schedule
+                ) {
+                    schedule.toggle()
                     awake.automationPreferencesDidChange()
                 }
             }
@@ -86,11 +98,115 @@ struct KeepAwakeAutomationEditor: View {
                               onAdd: { saveRunningApps(awake.runningAppBundleIDs + [$0]) },
                               onRemove: { id in saveRunningApps(awake.runningAppBundleIDs.filter { $0 != id }) })
             }
+            if schedule {
+                scheduleEditor
+            }
         }
     }
 
+    // MARK: Schedule (#4677)
+
+    private var scheduleEditor: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+            HStack(spacing: compact ? 3 : 4) {
+                ForEach(weekdayOrder, id: \.self) { weekday in
+                    let on = scheduleWeekdays.contains(weekday)
+                    Button {
+                        var days = scheduleWeekdays
+                        if on { days.remove(weekday) } else { days.insert(weekday) }
+                        scheduleWeekdayMask = KeepAwakeSchedule.mask(for: days)
+                        awake.automationPreferencesDidChange()
+                    } label: {
+                        Text(weekdaySymbol(weekday))
+                            .font(.system(size: compact ? 10 : 11, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: compact ? 20 : 24)
+                            .foregroundStyle(on ? Color.white : Color.primary)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(on ? Color.accentColor : Color.primary.opacity(0.06))
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(weekdayName(weekday))
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(scheduleStrings.days)
+
+            HStack(spacing: 8) {
+                timeField(scheduleStrings.from, minute: $scheduleStart)
+                Spacer(minLength: 4)
+                timeField(scheduleStrings.to, minute: $scheduleEnd)
+            }
+
+            if let caption = scheduleCaption {
+                Text(caption)
+                    .font(.system(size: compact ? 10 : 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func timeField(_ title: String, minute: Binding<Int>) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: compact ? 10 : 12, weight: .medium))
+            DatePicker(title, selection: Binding(
+                get: { KeepAwakeSchedule.date(forMinute: minute.wrappedValue) },
+                set: {
+                    minute.wrappedValue = KeepAwakeSchedule.minute(of: $0)
+                    awake.automationPreferencesDidChange()
+                }
+            ), displayedComponents: .hourAndMinute)
+                .datePickerStyle(.field)
+                .controlSize(compact ? .small : .regular)
+                .labelsHidden()
+                .fixedSize()
+        }
+    }
+
+    private var scheduleWeekdays: Set<Int> {
+        KeepAwakeSchedule.weekdays(mask: scheduleWeekdayMask)
+    }
+
+    /// The week starts where the person's own calendar starts it.
+    private var weekdayOrder: [Int] {
+        KeepAwakeSchedule.orderedWeekdays(firstWeekday: Calendar.current.firstWeekday)
+    }
+
+    private var weekdayCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: l10n.language.rawValue)
+        return calendar
+    }
+
+    private func weekdaySymbol(_ weekday: Int) -> String {
+        let symbols = weekdayCalendar.veryShortStandaloneWeekdaySymbols
+        return symbols.indices.contains(weekday - 1) ? symbols[weekday - 1] : ""
+    }
+
+    private func weekdayName(_ weekday: Int) -> String {
+        let symbols = weekdayCalendar.standaloneWeekdaySymbols
+        return symbols.indices.contains(weekday - 1) ? symbols[weekday - 1] : ""
+    }
+
+    private var scheduleCaption: String? {
+        if scheduleWeekdays.isEmpty { return scheduleStrings.noDaysCaption }
+        let start = KeepAwakeSchedule.sanitizedMinute(scheduleStart)
+        let end = KeepAwakeSchedule.sanitizedMinute(scheduleEnd)
+        if start == end { return scheduleStrings.sameTimeCaption }
+        return end < start ? scheduleStrings.overnightCaption : nil
+    }
+
+    private var scheduleStrings: KeepAwakeScheduleStrings {
+        KeepAwakeScheduleStrings.strings(l10n.language)
+    }
+
     private var selectedConditionCount: Int {
-        [externalDisplay, connectedToPower, runningApps].filter { $0 }.count
+        [externalDisplay, connectedToPower, runningApps, schedule].filter { $0 }.count
     }
 
     private var strings: KeepAwakeAutomationStrings {

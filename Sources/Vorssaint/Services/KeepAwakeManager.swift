@@ -84,6 +84,10 @@ final class KeepAwakeManager: ObservableObject {
     private var screenLockObservers: [NSObjectProtocol] = []
     private var powerSourceRunLoopSource: CFRunLoopSource?
     private var runningAppsObservation: NSKeyValueObservation?
+    /// "On a schedule": one timer to the next start or end, re-armed after
+    /// wake and clock, time zone or day changes, so nothing polls.
+    private var scheduleTimer: Timer?
+    private var scheduleObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private var automationEvaluationWorkItem: DispatchWorkItem?
     private var powerDisconnectGrace = KeepAwakePowerDisconnectGrace()
     private var powerDisconnectEvaluation: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
@@ -423,10 +427,13 @@ final class KeepAwakeManager: ObservableObject {
         let observeRunningApps = available
             && UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeRunningApps)
             && !runningAppBundleIDs.isEmpty
+        let observeSchedule = available
+            && currentEnabledAutomationConditions().contains(.schedule)
 
         setScreenMonitoringEnabled(observeScreens)
         setPowerMonitoringEnabled(observePower)
         setRunningAppsMonitoringEnabled(observeRunningApps)
+        setScheduleMonitoringEnabled(observeSchedule)
         evaluateAutomation()
     }
 
@@ -538,6 +545,68 @@ final class KeepAwakeManager: ObservableObject {
         }
     }
 
+    private func setScheduleMonitoringEnabled(_ enabled: Bool) {
+        guard enabled else {
+            scheduleTimer?.invalidate()
+            scheduleTimer = nil
+            for (center, observer) in scheduleObservers { center.removeObserver(observer) }
+            scheduleObservers.removeAll()
+            return
+        }
+        if scheduleObservers.isEmpty {
+            let workspace = NSWorkspace.shared.notificationCenter
+            let local = NotificationCenter.default
+            // A Mac asleep or a clock moved across a start or end has a timer
+            // aimed at the wrong moment; each of these re-arms it and checks.
+            let changes: [(NotificationCenter, Notification.Name)] = [
+                (workspace, NSWorkspace.didWakeNotification),
+                (local, .NSSystemClockDidChange),
+                (local, .NSSystemTimeZoneDidChange),
+                (local, .NSCalendarDayChanged),
+            ]
+            scheduleObservers = changes.map { center, name in
+                (center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.armScheduleTimer()
+                    self?.scheduleAutomationEvaluation(after: 0.1)
+                })
+            }
+        }
+        armScheduleTimer()
+    }
+
+    private func armScheduleTimer() {
+        scheduleTimer?.invalidate()
+        scheduleTimer = nil
+        let schedule = Self.storedSchedule()
+        guard !scheduleObservers.isEmpty,
+              let next = KeepAwakeSchedule.nextChange(after: Date(), weekdays: schedule.weekdays,
+                                                      startMinute: schedule.start, endMinute: schedule.end)
+        else { return }
+        // A second late, so the check sees the new side of the boundary.
+        let timer = Timer(fire: next.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.armScheduleTimer()
+                self?.evaluateAutomation()
+            }
+        }
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        scheduleTimer = timer
+    }
+
+    private static func nowIsWithinSchedule() -> Bool {
+        let schedule = storedSchedule()
+        return KeepAwakeSchedule.contains(Date(), weekdays: schedule.weekdays,
+                                          startMinute: schedule.start, endMinute: schedule.end)
+    }
+
+    private static func storedSchedule() -> (weekdays: Set<Int>, start: Int, end: Int) {
+        let defaults = UserDefaults.standard
+        return (KeepAwakeSchedule.weekdays(mask: defaults.integer(forKey: DefaultsKey.keepAwakeScheduleWeekdays)),
+                defaults.integer(forKey: DefaultsKey.keepAwakeScheduleStartMinute),
+                defaults.integer(forKey: DefaultsKey.keepAwakeScheduleEndMinute))
+    }
+
     private func scheduleAutomationEvaluation(after delay: TimeInterval) {
         automationEvaluationWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -554,6 +623,7 @@ final class KeepAwakeManager: ObservableObject {
         setScreenMonitoringEnabled(false)
         setPowerMonitoringEnabled(false)
         setRunningAppsMonitoringEnabled(false)
+        setScheduleMonitoringEnabled(false)
         let center = DistributedNotificationCenter.default()
         for observer in screenLockObservers { center.removeObserver(observer) }
         screenLockObservers.removeAll()
@@ -698,7 +768,13 @@ final class KeepAwakeManager: ObservableObject {
             externalDisplayEnabled: UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeExternalDisplay),
             powerEnabled: UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeConnectedToPower),
             runningAppsEnabled: UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeRunningApps),
-            hasSelectedApps: !runningAppBundleIDs.isEmpty
+            hasSelectedApps: !runningAppBundleIDs.isEmpty,
+            scheduleEnabled: UserDefaults.standard.bool(forKey: DefaultsKey.keepAwakeSchedule),
+            scheduleConfigured: {
+                let schedule = Self.storedSchedule()
+                return KeepAwakeSchedule.isConfigured(weekdays: schedule.weekdays,
+                                                      startMinute: schedule.start, endMinute: schedule.end)
+            }()
         )
     }
 
@@ -753,13 +829,18 @@ final class KeepAwakeManager: ObservableObject {
             selectedAppsRunning = false
         }
 
+        let scheduleEnabled = enabled.contains(.schedule)
+        let withinSchedule = scheduleEnabled && Self.nowIsWithinSchedule()
+
         return KeepAwakeAutomationSupport.matchingConditions(
             externalDisplayEnabled: externalDisplayEnabled,
             externalDisplayConnected: externalDisplayConnected,
             powerEnabled: powerEnabled,
             connectedToPower: lastExternalPowerConnected,
             runningAppsEnabled: runningAppsEnabled,
-            selectedAppsRunning: selectedAppsRunning
+            selectedAppsRunning: selectedAppsRunning,
+            scheduleEnabled: scheduleEnabled,
+            withinSchedule: withinSchedule
         )
     }
 

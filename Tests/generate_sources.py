@@ -3270,6 +3270,7 @@ def main():
     keep_awake_matches = declaration(keep_awake, "    private func currentMatchingAutomationConditions(")
     keep_awake_matches = (keep_awake_matches.replace("private func", "func", 1)
                           .replace("Self.hasExternalDisplay()", "Optional(matchingConditions.contains(.externalDisplay))")
+                          .replace("Self.nowIsWithinSchedule()", "matchingConditions.contains(.schedule)")
                           .replace(r"NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)",
                                    "matchingConditions.contains(.runningApps) ? runningAppBundleIDs : []"))
     write("KeepAwakeLidSleep.swift", "import Foundation\nimport os\n\nextension KeepAwakeLidSleepContract {\n"

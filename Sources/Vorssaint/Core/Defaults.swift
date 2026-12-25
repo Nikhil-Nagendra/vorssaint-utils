@@ -32,6 +32,12 @@ enum DefaultsKey {
     static let keepAwakePowerDisconnectDelay = "keepAwakePowerDisconnectDelaySeconds"
     static let keepAwakeRunningApps = "keepAwakeRunningApps"
     static let keepAwakeRunningAppBundleIDs = "keepAwakeRunningAppBundleIDs"
+    // "On a schedule" (#4677): weekdays as bits (bit 0 = Sunday) and one
+    // range in minutes after midnight; an end before the start runs overnight.
+    static let keepAwakeSchedule = "keepAwakeSchedule"
+    static let keepAwakeScheduleWeekdays = "keepAwakeScheduleWeekdays"
+    static let keepAwakeScheduleStartMinute = "keepAwakeScheduleStartMinute"
+    static let keepAwakeScheduleEndMinute = "keepAwakeScheduleEndMinute"
     // Match mode over the automation conditions: false is Any (one matching
     // condition starts a session), true is All (every enabled condition has
     // to match, and losing one ends the session). Issue #1587.
@@ -1300,6 +1306,10 @@ enum Defaults {
         DefaultsKey.keepAwakePowerDisconnectDelay: 0,
         DefaultsKey.keepAwakeRunningApps: false,
         DefaultsKey.keepAwakeRunningAppBundleIDs: [String](),
+        DefaultsKey.keepAwakeSchedule: false,
+        DefaultsKey.keepAwakeScheduleWeekdays: KeepAwakeSchedule.defaultWeekdayMask,
+        DefaultsKey.keepAwakeScheduleStartMinute: KeepAwakeSchedule.defaultStartMinute,
+        DefaultsKey.keepAwakeScheduleEndMinute: KeepAwakeSchedule.defaultEndMinute,
         DefaultsKey.keepAwakeAutomationRequireAll: false,
         DefaultsKey.keepAwakePauseWhenLocked: false,
         DefaultsKey.keepAwakeSwitchUsesUntil: false,

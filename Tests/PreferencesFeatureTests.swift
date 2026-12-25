@@ -13,6 +13,7 @@ import VMStatisticsCompat
 
 enum PreferencesFeatureTests {
     static func run(_ suite: TestSuite) {
+        KeepAwakeScheduleTests.run(suite)
         // MARK: Registered defaults
 
         let registeredDefaults = Defaults.registeredDefaults
